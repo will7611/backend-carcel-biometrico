@@ -9,7 +9,7 @@ from app.db.session import engine
 from app.db.base import Base 
 
 # Importamos los controladores de las rutas
-from app.api.v1.endpoints import auth, access 
+from app.api.v1.endpoints import auth, access, pabellones, reclusos, visitantes 
 
 # 1. Sincronización con PostgreSQL
 # Intentamos crear las tablas. Si Postgres no está listo, lanzará un error descriptivo.
@@ -34,7 +34,7 @@ app = FastAPI(
 # Permite que el frontend (Vue.js) consuma los servicios del backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # En producción, usar una lista de dominios permitidos
+    allow_origins=["*"],   # En producción, usar una lista de dominios permitidos
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -46,7 +46,12 @@ app.include_router(auth.router, prefix="/auth", tags=["Autenticación"])
 
 # Rutas para el Motor Biométrico (Escaneo y Verificación Facial)
 app.include_router(access.router, prefix="/access", tags=["Biometría"])
+# 👇 AGREGA ESTA LÍNEA QUE FALTA PARA QUE VUE PUEDA VER LOS PABELLONES
+app.include_router(pabellones.router, prefix="/pabellones", tags=["Infraestructura"])
+# 2. AHORA SÍ FUNCIONARÁ ESTA LÍNEA
+app.include_router(reclusos.router, prefix="/reclusos", tags=["Reclusos"])
 
+app.include_router(visitantes.router, prefix="/visitantes", tags=["Visitantes"])
 # 5. Punto de verificación de estado (Health Check)
 @app.get("/", tags=["General"])
 def read_root():

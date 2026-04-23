@@ -1,72 +1,133 @@
-from fastapi import APIRouter, Depends, HTTPException, status, File, UploadFile # Agregados File y UploadFile
+from fastapi import APIRouter, Depends, HTTPException, status, File, UploadFile, Form
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from app.db.session import get_db
-from app.models.user import User
-from app.models.facial_data import FacialData # Importante para guardar la foto
-from app.schemas.user import UserCreate, UserResponse, Token
+from app.models.models import User, Personal, Recluso, Visitante
+from app.schemas.user import StaffCreate, UserResponse, Token, ReclusoCreate, VisitanteCreate
 from app.core.security import get_password_hash, verify_password, create_access_token
-from app.services.face_engine import FaceEngine # Tu motor de IA
+from app.services.face_engine import FaceEngine
+import json
+import numpy as np
 
-# 1. PRIMERO DEFINIMOS EL ROUTER (Esto evita el NameError)
 router = APIRouter()
 
-# 2. RUTAS EXISTENTES (Login y Registro de datos)
-@router.post("/register", response_model=UserResponse)
-def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
-    # ... tu código de registro de usuario que ya tenías ...
-    user_exists = db.query(User).filter(User.username == user_in.username).first()
-    if user_exists:
-        raise HTTPException(status_code=400, detail="Usuario ya existe")
-    
+# 1. REGISTRO DE PERSONAL (Usando JSON Body)
+@router.post("/register-staff", response_model=UserResponse)
+async def register_staff(staff_in: StaffCreate, db: Session = Depends(get_db)):
+    # Verificar si el usuario o CI ya existen
+    if db.query(User).filter(User.username == staff_in.username).first():
+        raise HTTPException(status_code=400, detail="El nombre de usuario ya existe")
+    if db.query(Personal).filter(Personal.ci == staff_in.ci).first():
+        raise HTTPException(status_code=400, detail="La Cédula de Identidad ya está registrada")
+
+    # A. Crear registro en tabla Personal
+    new_personal = Personal(
+        ci=staff_in.ci,
+        nombre=staff_in.nombre,
+        apellidos=staff_in.apellidos,
+        fecha_nacimiento_cargo=staff_in.cargo
+    )
+    db.add(new_personal)
+    db.flush() 
+
+    # B. Crear cuenta de Usuario vinculada
     new_user = User(
-        username=user_in.username,
-        full_name=user_in.full_name,
-        role=user_in.role,
-        hashed_password=get_password_hash(user_in.password),
-        is_active=True
+        id_personal=new_personal.id_personal,
+        username=staff_in.username,
+        password=get_password_hash(staff_in.password),
+        rol=staff_in.rol,
+        estado=True
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+    
     return new_user
 
-@router.post("/login", response_model=Token)
-def login(db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()):
-    # ... tu código de login que ya tenías ...
-    user = db.query(User).filter(User.username == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.hashed_password):
-        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
-    
-    access_token = create_access_token(data={"sub": user.username, "role": user.role})
-    return {"access_token": access_token, "token_type": "bearer"}
-
-# 3. NUEVA RUTA DE REGISTRO FACIAL (Debe ir después de 'router = APIRouter()')
-@router.post("/register-face/{user_id}")
-async def register_face(
-    user_id: int, 
-    file: UploadFile = File(...), 
+# 2. REGISTRO DE RECLUSO (Form + File para permitir subir foto)
+@router.post("/register-recluso")
+async def register_recluso(
+    nombre: str = Form(...),
+    apellidos: str = Form(...),
+    ci: str = Form(...),
+    pabellon_id: int = Form(...),
+    edad: int = Form(...),
+    delito: str = Form(...),
+    file: UploadFile = File(...),
     db: Session = Depends(get_db)
 ):
-    """Ruta para recibir la foto y guardar el encoding biométrico"""
     image_bytes = await file.read()
+    encoding = FaceEngine.generate_encoding(image_bytes)
     
-    # Usamos tu FaceEngine
-    encoding_list = FaceEngine.generate_encoding(image_bytes)
-    
-    if not encoding_list:
-        raise HTTPException(
-            status_code=400, 
-            detail="No se detectó ningún rostro. Intente de nuevo."
-        )
-    
-    # Guardar en PostgreSQL
-    new_facial_data = FacialData(
-        user_id=user_id,
-        encoding=encoding_list
+    if encoding is None:
+        raise HTTPException(status_code=400, detail="No se detectó rostro en la imagen")
+
+    new_recluso = Recluso(
+        nombre=nombre,
+        apellidos=apellidos,
+        ci=ci,
+        pabellon_id=pabellon_id,
+        edad=edad,
+        delito=delito,
+        face_encoding=json.dumps(encoding.tolist())
     )
-    
-    db.add(new_facial_data)
+    db.add(new_recluso)
     db.commit()
+    return {"message": "Recluso registrado con éxito"}
+
+# 3. REGISTRO DE VISITANTE
+@router.post("/register-visitante")
+async def register_visitante(
+    nombre_completo: str = Form(...),
+    ci: str = Form(...),
+    edad: int = Form(...),
+    parentesco: str = Form(...),
+    id_recluso: int = Form(...),
+    id_personal_enrola: int = Form(...),
+    con_ninos: bool = Form(False),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    image_bytes = await file.read()
+    encoding = FaceEngine.generate_encoding(image_bytes)
     
-    return {"message": "Biometría facial registrada con éxito"}
+    if encoding is None:
+        raise HTTPException(status_code=400, detail="No se detectó rostro")
+
+    recluso = db.query(Recluso).filter(Recluso.id_recluso == id_recluso).first()
+    if not recluso:
+        raise HTTPException(status_code=404, detail="Recluso de referencia no encontrado")
+
+    new_visitante = Visitante(
+        nombre_completo=nombre_completo,
+        ci=ci,
+        edad=edad,
+        parentesco=parentesco,
+        id_recluso=id_recluso,
+        nombre_privado_libertad=f"{recluso.nombre} {recluso.apellidos}",
+        id_pabellon=recluso.pabellon_id,
+        id_personal=id_personal_enrola,
+        imagen=json.dumps(encoding.tolist()),
+        con_ninos=con_ninos,
+        estado="activo"
+    )
+    db.add(new_visitante)
+    db.commit()
+    return {"message": "Visitante registrado y vinculado"}
+
+# 4. LOGIN
+@router.post("/login", response_model=Token)
+def login(db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()):
+    user = db.query(User).filter(User.username == form_data.username).first()
+    if not user or not verify_password(form_data.password, user.password):
+        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
+    
+    if not user.estado:
+        raise HTTPException(status_code=403, detail="Usuario inactivo")
+
+    access_token = create_access_token(data={
+        "sub": user.username, 
+        "role": user.rol, 
+        "id_personal": user.id_personal
+    })
+    return {"access_token": access_token, "token_type": "bearer"}
