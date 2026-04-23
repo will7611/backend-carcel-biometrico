@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env
+
+# Bases de Datos Locales (No queremos las de Windows en el VPS)
+*.sqlite
+*.db
+
+# IDEs
+.vscode/
+.idea/
