@@ -1,27 +1,64 @@
-from pydantic import BaseModel, Field
-from typing import Optional
+from pydantic import BaseModel, Field, validator
+from typing import List, Optional
 from datetime import date, datetime
+import re
+
+# Patrón para CI boliviano: 5 a 10 números, opcionalmente espacio/guion y 1 o 2 letras/números
+PATTERN_CI = r"^[0-9]{5,10}([- ]?[0-9A-Z]{1,2})?$"
+
+# --- ESQUEMAS PARA PABELLONES ---
+
+class PabellonBase(BaseModel):
+    nombre_pb: str = Field(..., min_length=3, max_length=100)
+
+    @validator('nombre_pb')
+    def clean_and_upper(cls, v):
+        if not v.strip():
+            raise ValueError('El nombre del pabellón no puede estar vacío')
+        return v.strip().upper()
+
+class PabellonCreate(PabellonBase):
+    pass
+
+class PabellonUpdate(PabellonBase):
+    pass
+
+class PabellonResponse(PabellonBase):
+    id_pabellon: int
+
+    class Config:
+        from_attributes = True
 
 # --- ESQUEMAS PARA EL PERSONAL Y USUARIOS (OFICIALES) ---
 
-class StaffCreate(BaseModel):
-    """Para registrar un nuevo oficial (Crea Personal + User)"""
-    username: str = Field(..., example="oficial_flores")
+class StaffBase(BaseModel):
+    nombre: str = Field(..., min_length=2, max_length=100)
+    apellidos: str = Field(..., min_length=2, max_length=100)
+    ci: str = Field(..., pattern=PATTERN_CI)
+    cargo: str = Field(..., min_length=3, max_length=100)
+    sexo: str = Field("M", pattern="^(M|F)$")
+    rol: str = Field("policia", pattern="^(admin|policia)$")
+
+    @validator('ci')
+    def uppercase_ci(cls, v):
+        return v.upper().strip()
+
+class StaffCreate(StaffBase):
+    username: str = Field(..., min_length=4, max_length=30, pattern=r"^[a-zA-Z0-9_]+$")
     password: str = Field(..., min_length=6)
-    ci: str = Field(..., example="1234567 LP")
-    nombre: str
-    apellidos: str
-    cargo: str = Field(..., description="Rango o puesto del oficial")
-    rol: str = "policia" # admin, policia
 
 class UserResponse(BaseModel):
-    """Lo que devuelve el API al consultar un usuario"""
     id: int
     username: str
     rol: str
     id_personal: int
     estado: bool
     created_at: datetime
+    # Opcionales para el listado de staff
+    nombre: Optional[str] = None
+    apellidos: Optional[str] = None
+    ci: Optional[str] = None
+    cargo: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -29,23 +66,31 @@ class UserResponse(BaseModel):
 # --- ESQUEMAS PARA RECLUSOS ---
 
 class ReclusoCreate(BaseModel):
-    nombre: str
-    apellidos: str
-    ci: str
-    pabellon_id: int
-    edad: int
-    delito: str
-    fecha_ingreso: Optional[date] = None
+    nombre: str = Field(..., min_length=2)
+    apellidos: str = Field(..., min_length=2)
+    ci: str = Field(..., pattern=PATTERN_CI)
+    pabellon_id: int = Field(..., gt=0)
+    edad: int = Field(..., ge=18, le=110)
+    delito: str = Field(..., min_length=4)
+    fecha_ingreso: Optional[date] = Field(default_factory=date.today)
+
+    @validator('ci')
+    def uppercase_ci(cls, v):
+        return v.upper().strip()
 
 # --- ESQUEMAS PARA VISITANTES ---
 
 class VisitanteCreate(BaseModel):
-    nombre_completo: str
-    ci: str
-    edad: int
-    parentesco: str
-    id_recluso: int
+    nombre_completo: str = Field(..., min_length=5)
+    ci: str = Field(..., pattern=PATTERN_CI)
+    edad: int = Field(..., ge=18, le=110)
+    parentesco: str = Field(..., min_length=3)
+    id_recluso: int = Field(..., gt=0)
     con_ninos: bool = False
+    
+    @validator('ci')
+    def uppercase_ci(cls, v):
+        return v.upper().strip()
 
 # --- SEGURIDAD ---
 
@@ -56,3 +101,4 @@ class Token(BaseModel):
 class TokenData(BaseModel):
     username: Optional[str] = None
     role: Optional[str] = None
+    id_personal: Optional[int] = None

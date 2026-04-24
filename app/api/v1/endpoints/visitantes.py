@@ -1,13 +1,18 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 import json
+from typing import List
 
 from app.db.session import get_db
 from app.models.models import Visitante, Recluso
 from app.services.face_engine import FaceEngine
+from app.api.v1.endpoints.auth import RoleChecker, get_current_user
 
-router = APIRouter()
+router = APIRouter(
+    #dependencies=[Depends(RoleChecker(["admin", "policia"]))]
+)
 
+# 1. ENROLAR VISITANTE (POST)
 @router.post("/enrolar")
 async def enrolar_visitante(
     nombre_completo: str = Form(...),
@@ -17,57 +22,96 @@ async def enrolar_visitante(
     id_recluso: int = Form(...),
     id_pabellon: int = Form(...),
     id_personal: int = Form(1),
-    con_ninos: str = Form("false"), # Recibimos como string desde FormData
+    con_ninos: str = Form("false"), 
     file: UploadFile = File(...),
     db: Session = Depends(get_db)
 ):
-    # 1. Validar duplicados
-    if db.query(Visitante).filter(Visitante.ci == ci).first():
-        raise HTTPException(status_code=400, detail="Este documento de identidad ya está registrado.")
+    # Validar duplicados de CI
+    ci_clean = ci.upper().strip()
+    if db.query(Visitante).filter(Visitante.ci == ci_clean).first():
+        raise HTTPException(status_code=400, detail="Este CI ya está registrado.")
 
-    # 2. Verificar existencia del recluso
+    # Verificar recluso
     recluso = db.query(Recluso).filter(Recluso.id_recluso == id_recluso).first()
     if not recluso:
-        raise HTTPException(status_code=404, detail="El interno seleccionado no existe en la base de datos.")
+        raise HTTPException(status_code=404, detail="Interno no encontrado.")
 
-    # 3. Procesamiento Biométrico
+    # Biometría
     image_bytes = await file.read()
     encoding = FaceEngine.generate_encoding(image_bytes)
-    
     if encoding is None:
-        raise HTTPException(status_code=400, detail="No se detectó un rostro. Asegúrese de mirar a la cámara con buena luz.")
+        raise HTTPException(status_code=400, detail="No se detectó rostro en la imagen.")
 
-    # 4. Preparar dato para DB
-    # Convertimos el string "true"/"false" a booleano real
-    bool_ninos = con_ninos.lower() == "true"
-    
-    # Manejo de encoding (asegurar que sea lista para JSON)
-    encoding_list = encoding if isinstance(encoding, list) else encoding.tolist()
+    encoding_list = encoding.tolist() if hasattr(encoding, 'tolist') else encoding
 
     try:
-        nuevo_visitante = Visitante(
-            nombre_completo=nombre_completo,
-            ci=ci,
+        nuevo = Visitante(
+            nombre_completo=nombre_completo.upper().strip(),
+            ci=ci_clean,
             edad=edad,
             parentesco=parentesco,
             nombre_privado_libertad=f"{recluso.nombre} {recluso.apellidos}",
             id_pabellon=id_pabellon,
             id_recluso=id_recluso,
             id_personal=id_personal,
-            con_ninos=bool_ninos,
+            con_ninos=(con_ninos.lower() == "true"),
             imagen=json.dumps(encoding_list),
             estado="activo"
         )
-
-        db.add(nuevo_visitante)
+        db.add(nuevo)
         db.commit()
-        db.refresh(nuevo_visitante)
-        
-        return {"status": "success", "message": "Enrolamiento biométrico completado"}
+        return {"status": "success", "message": "Visitante enrolado correctamente"}
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Error interno: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
+# 2. LISTAR (GET)
 @router.get("/")
 def listar_visitantes(db: Session = Depends(get_db)):
     return db.query(Visitante).all()
+
+# 3. ACTUALIZAR (PUT)
+@router.put("/{id_visitante}")
+async def actualizar_visitante(
+    id_visitante: int,
+    nombre_completo: str = Form(...),
+    ci: str = Form(...),
+    edad: int = Form(...),
+    parentesco: str = Form(...),
+    id_recluso: int = Form(...),
+    con_ninos: str = Form("false"),
+    file: UploadFile = File(None),
+    db: Session = Depends(get_db)
+):
+    visitante = db.query(Visitante).filter(Visitante.id == id_visitante).first()
+    if not visitante:
+        raise HTTPException(status_code=404, detail="No encontrado")
+
+    recluso = db.query(Recluso).filter(Recluso.id_recluso == id_recluso).first()
+    
+    visitante.nombre_completo = nombre_completo.upper().strip()
+    visitante.ci = ci.upper().strip()
+    visitante.edad = edad
+    visitante.parentesco = parentesco
+    visitante.id_recluso = id_recluso
+    visitante.id_pabellon = recluso.pabellon_id if recluso else visitante.id_pabellon
+    visitante.nombre_privado_libertad = f"{recluso.nombre} {recluso.apellidos}" if recluso else visitante.nombre_privado_libertad
+    visitante.con_ninos = (con_ninos.lower() == "true")
+
+    if file:
+        img = await file.read()
+        enc = FaceEngine.generate_encoding(img)
+        if enc is not None:
+            visitante.imagen = json.dumps(enc.tolist() if hasattr(enc, 'tolist') else enc)
+
+    db.commit()
+    return {"message": "Actualizado"}
+
+# 4. ELIMINAR (DELETE)
+@router.delete("/{id_visitante}")
+def eliminar_visitante(id_visitante: int, db: Session = Depends(get_db)):
+    v = db.query(Visitante).filter(Visitante.id == id_visitante).first()
+    if v:
+        db.delete(v)
+        db.commit()
+    return {"message": "Eliminado"}

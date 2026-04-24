@@ -1,3 +1,4 @@
+from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status, File, UploadFile, Form
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from app.core.security import get_password_hash, verify_password, create_access_
 from app.services.face_engine import FaceEngine
 import json
 import numpy as np
+from app.api.deps import role_required, get_current_user
 
 router = APIRouter()
 
@@ -131,3 +133,76 @@ def login(db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = 
         "id_personal": user.id_personal
     })
     return {"access_token": access_token, "token_type": "bearer"}
+
+# 5. LISTAR PERSONAL (Añadir al final del archivo)
+@router.get("/staff", response_model=List[dict])
+def get_staff_list(db: Session = Depends(get_db)):
+    # Hacemos un Join para obtener los datos de User y su info física de Personal
+    staff_query = db.query(User, Personal).join(
+        Personal, User.id_personal == Personal.id_personal
+    ).all()
+    
+    # Formateamos la respuesta para que el frontend la lea fácil
+    return [
+        {
+            "id": u.id,
+            "id_personal": p.id_personal,
+            "username": u.username,
+            "rol": u.rol,
+            "estado": u.estado,
+            "nombre": p.nombre,
+            "apellidos": p.apellidos,
+            "ci": p.ci,
+            "cargo": p.fecha_nacimiento_cargo  # Mapeado a tu columna de cargo
+        } for u, p in staff_query
+    ]
+
+# 6. ACTUALIZAR PERSONAL
+@router.put("/staff/{user_id}")
+async def update_staff(user_id: int, staff_in: StaffCreate, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    persona = db.query(Personal).filter(Personal.id_personal == user.id_personal).first()
+    
+    # Actualizar datos físicos
+    persona.nombre = staff_in.nombre
+    persona.apellidos = staff_in.apellidos
+    persona.ci = staff_in.ci
+    persona.fecha_nacimiento_cargo = staff_in.cargo
+    
+    # Actualizar cuenta
+    user.username = staff_in.username
+    user.rol = staff_in.rol
+    if staff_in.password: # Solo actualizar si se envía una nueva
+        user.password = get_password_hash(staff_in.password)
+    
+    db.commit()
+    return {"message": "Datos actualizados correctamente"}
+
+# 7. ELIMINAR PERSONAL (Baja lógica o física)
+@router.delete("/staff/{user_id}")
+async def delete_staff(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    
+    # Opción A: Borrado físico (Cuidado con las relaciones en cascada)
+    id_p = user.id_personal
+    db.delete(user)
+    db.query(Personal).filter(Personal.id_personal == id_p).delete()
+    
+    db.commit()
+    return {"message": "Funcionario eliminado del sistema"}
+
+
+def RoleChecker(allowed_roles: list): # <-- Revisa que el nombre sea exacto
+    def role_checker(current_user=Depends(get_current_user)):
+        if current_user.role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DENEGADO: No tiene los permisos necesarios."
+            )
+        return current_user
+    return role_checker
