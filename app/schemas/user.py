@@ -1,13 +1,13 @@
 from pydantic import BaseModel, Field, validator
 from typing import List, Optional
 from datetime import date, datetime
-import re
 
-# Patrón para CI boliviano: 5 a 10 números, opcionalmente espacio/guion y 1 o 2 letras/números
+# Patrón para CI boliviano: 5 a 10 números, opcionalmente un guion y 1 o 2 letras/números
 PATTERN_CI = r"^[0-9]{5,10}([- ]?[0-9A-Z]{1,2})?$"
 
-# --- ESQUEMAS PARA PABELLONES ---
-
+# ==============================================================================
+# 1. ESQUEMAS PARA PABELLONES (Requerido por pabellones.py)
+# ==============================================================================
 class PabellonBase(BaseModel):
     nombre_pb: str = Field(..., min_length=3, max_length=100)
 
@@ -29,15 +29,16 @@ class PabellonResponse(PabellonBase):
     class Config:
         from_attributes = True
 
-# --- ESQUEMAS PARA EL PERSONAL Y USUARIOS (OFICIALES) ---
-
+# ==============================================================================
+# 2. ESQUEMAS PARA EL PERSONAL Y USUARIOS (Requerido por auth.py)
+# ==============================================================================
 class StaffBase(BaseModel):
     nombre: str = Field(..., min_length=2, max_length=100)
     apellidos: str = Field(..., min_length=2, max_length=100)
     ci: str = Field(..., pattern=PATTERN_CI)
     cargo: str = Field(..., min_length=3, max_length=100)
     sexo: str = Field("M", pattern="^(M|F)$")
-    rol: str = Field("policia", pattern="^(admin|policia)$")
+    rol: str = Field("policia", pattern="^(admin|policia|tecnico)$")
 
     @validator('ci')
     def uppercase_ci(cls, v):
@@ -54,7 +55,7 @@ class UserResponse(BaseModel):
     id_personal: int
     estado: bool
     created_at: datetime
-    # Opcionales para el listado de staff
+    # Opcionales para listados compuestos
     nombre: Optional[str] = None
     apellidos: Optional[str] = None
     ci: Optional[str] = None
@@ -63,8 +64,9 @@ class UserResponse(BaseModel):
     class Config:
         from_attributes = True
 
-# --- ESQUEMAS PARA RECLUSOS ---
-
+# ==============================================================================
+# 3. ESQUEMAS PARA RECLUSOS (Requerido por reclusos.py)
+# ==============================================================================
 class ReclusoCreate(BaseModel):
     nombre: str = Field(..., min_length=2)
     apellidos: str = Field(..., min_length=2)
@@ -72,14 +74,15 @@ class ReclusoCreate(BaseModel):
     pabellon_id: int = Field(..., gt=0)
     edad: int = Field(..., ge=18, le=110)
     delito: str = Field(..., min_length=4)
-    fecha_ingreso: Optional[date] = Field(default_factory=date.today)
+    fecha_ingreso: Optional[date] = None
 
     @validator('ci')
     def uppercase_ci(cls, v):
         return v.upper().strip()
 
-# --- ESQUEMAS PARA VISITANTES ---
-
+# ==============================================================================
+# 4. ESQUEMAS PARA VISITANTES (Requerido por visitantes.py)
+# ==============================================================================
 class VisitanteCreate(BaseModel):
     nombre_completo: str = Field(..., min_length=5)
     ci: str = Field(..., pattern=PATTERN_CI)
@@ -87,13 +90,14 @@ class VisitanteCreate(BaseModel):
     parentesco: str = Field(..., min_length=3)
     id_recluso: int = Field(..., gt=0)
     con_ninos: bool = False
-    
+
     @validator('ci')
     def uppercase_ci(cls, v):
         return v.upper().strip()
 
-# --- SEGURIDAD ---
-
+# ==============================================================================
+# 5. SEGURIDAD (Tokens JWT)
+# ==============================================================================
 class Token(BaseModel):
     access_token: str
     token_type: str

@@ -1,208 +1,199 @@
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status, File, UploadFile, Form
-from fastapi.security import OAuth2PasswordRequestForm
+from fastapi import APIRouter, Depends, HTTPException, Form, status
 from sqlalchemy.orm import Session
+from passlib.context import CryptContext
+from pydantic import BaseModel
+import traceback
+from datetime import datetime, timedelta
+
 from app.db.session import get_db
-from app.models.models import User, Personal, Recluso, Visitante
-from app.schemas.user import StaffCreate, UserResponse, Token, ReclusoCreate, VisitanteCreate
-from app.core.security import get_password_hash, verify_password, create_access_token
-from app.services.face_engine import FaceEngine
-import json
-import numpy as np
-from app.api.deps import role_required, get_current_user
+from app.models.models import Personal, User
+from app.core.security import get_password_hash
+
+# Intentar importar la creación de tokens reales del proyecto
+try:
+    from app.core.security import create_access_token
+except ImportError:
+    # Fallback de seguridad si no encuentra el módulo
+    from jose import jwt
+    SECRET_KEY = "secreto_policial_boliviana_seguridad_maxima"
+    ALGORITHM = "HS256"
+    def create_access_token(data: dict):
+        to_encode = data.copy()
+        expire = datetime.utcnow() + timedelta(hours=12)
+        to_encode.update({"exp": expire})
+        return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 router = APIRouter()
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# 1. REGISTRO DE PERSONAL (Usando JSON Body)
-@router.post("/register-staff", response_model=UserResponse)
-async def register_staff(staff_in: StaffCreate, db: Session = Depends(get_db)):
-    # Verificar si el usuario o CI ya existen
-    if db.query(User).filter(User.username == staff_in.username).first():
-        raise HTTPException(status_code=400, detail="El nombre de usuario ya existe")
-    if db.query(Personal).filter(Personal.ci == staff_in.ci).first():
-        raise HTTPException(status_code=400, detail="La Cédula de Identidad ya está registrada")
+# Esquema para la actualización de estado
+class StatusUpdate(BaseModel):
+    estado: bool
 
-    # A. Crear registro en tabla Personal
-    new_personal = Personal(
-        ci=staff_in.ci,
-        nombre=staff_in.nombre,
-        apellidos=staff_in.apellidos,
-        fecha_nacimiento_cargo=staff_in.cargo
-    )
-    db.add(new_personal)
-    db.flush() 
-
-    # B. Crear cuenta de Usuario vinculada
-    new_user = User(
-        id_personal=new_personal.id_personal,
-        username=staff_in.username,
-        password=get_password_hash(staff_in.password),
-        rol=staff_in.rol,
-        estado=True
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    
-    return new_user
-
-# 2. REGISTRO DE RECLUSO (Form + File para permitir subir foto)
-@router.post("/register-recluso")
-async def register_recluso(
-    nombre: str = Form(...),
-    apellidos: str = Form(...),
-    ci: str = Form(...),
-    pabellon_id: int = Form(...),
-    edad: int = Form(...),
-    delito: str = Form(...),
-    file: UploadFile = File(...),
+# ==============================================================================
+# 0. LOGIN DE SISTEMA (Acceso de Oficiales y Administradores)
+# ==============================================================================
+@router.post("/login")
+async def login(
+    username: str = Form(None),
+    usuario: str = Form(None),
+    password: str = Form(...),
     db: Session = Depends(get_db)
 ):
-    image_bytes = await file.read()
-    encoding = FaceEngine.generate_encoding(image_bytes)
-    
-    if encoding is None:
-        raise HTTPException(status_code=400, detail="No se detectó rostro en la imagen")
+    try:
+        usuario_input = username or usuario
+        if not usuario_input:
+            raise HTTPException(status_code=400, detail="Usuario requerido")
 
-    new_recluso = Recluso(
-        nombre=nombre,
-        apellidos=apellidos,
-        ci=ci,
-        pabellon_id=pabellon_id,
-        edad=edad,
-        delito=delito,
-        face_encoding=json.dumps(encoding.tolist())
-    )
-    db.add(new_recluso)
-    db.commit()
-    return {"message": "Recluso registrado con éxito"}
+        user_db = db.query(User).filter(User.username == usuario_input).first()
+        if not user_db:
+            raise HTTPException(status_code=401, detail="El usuario no existe")
 
-# 3. REGISTRO DE VISITANTE
-@router.post("/register-visitante")
-async def register_visitante(
-    nombre_completo: str = Form(...),
-    ci: str = Form(...),
-    edad: int = Form(...),
-    parentesco: str = Form(...),
-    id_recluso: int = Form(...),
-    id_personal_enrola: int = Form(...),
-    con_ninos: bool = Form(False),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db)
-):
-    image_bytes = await file.read()
-    encoding = FaceEngine.generate_encoding(image_bytes)
-    
-    if encoding is None:
-        raise HTTPException(status_code=400, detail="No se detectó rostro")
+        # Validación dual: Texto plano (admin inicial) o Hash (nuevos oficiales)
+        password_valida = False
+        if user_db.password == password:
+            password_valida = True
+        else:
+            try:
+                password_valida = pwd_context.verify(password, user_db.password)
+            except Exception:
+                password_valida = False 
 
-    recluso = db.query(Recluso).filter(Recluso.id_recluso == id_recluso).first()
-    if not recluso:
-        raise HTTPException(status_code=404, detail="Recluso de referencia no encontrado")
+        if not password_valida:
+            raise HTTPException(status_code=401, detail="Credenciales incorrectas")
 
-    new_visitante = Visitante(
-        nombre_completo=nombre_completo,
-        ci=ci,
-        edad=edad,
-        parentesco=parentesco,
-        id_recluso=id_recluso,
-        nombre_privado_libertad=f"{recluso.nombre} {recluso.apellidos}",
-        id_pabellon=recluso.pabellon_id,
-        id_personal=id_personal_enrola,
-        imagen=json.dumps(encoding.tolist()),
-        con_ninos=con_ninos,
-        estado="activo"
-    )
-    db.add(new_visitante)
-    db.commit()
-    return {"message": "Visitante registrado y vinculado"}
+        if not user_db.estado:
+            raise HTTPException(status_code=403, detail="Oficial inactivo/suspendido")
 
-# 4. LOGIN
-@router.post("/login", response_model=Token)
-def login(db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()):
-    user = db.query(User).filter(User.username == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.password):
-        raise HTTPException(status_code=401, detail="Credenciales incorrectas")
-    
-    if not user.estado:
-        raise HTTPException(status_code=403, detail="Usuario inactivo")
+        personal_db = db.query(Personal).filter(Personal.id_personal == user_db.id_personal).first()
+        nombre_oficial = f"{personal_db.nombre} {personal_db.apellidos}".strip() if personal_db else "Comando Central"
 
-    access_token = create_access_token(data={
-        "sub": user.username, 
-        "role": user.rol, 
-        "id_personal": user.id_personal
-    })
-    return {"access_token": access_token, "token_type": "bearer"}
+        # Generación de Token JWT Real para evitar el error 401 en otras rutas
+        token_payload = {"sub": user_db.username, "role": user_db.rol}
+        token_jwt = create_access_token(data=token_payload)
 
-# 5. LISTAR PERSONAL (Añadir al final del archivo)
-@router.get("/staff", response_model=List[dict])
-def get_staff_list(db: Session = Depends(get_db)):
-    # Hacemos un Join para obtener los datos de User y su info física de Personal
-    staff_query = db.query(User, Personal).join(
-        Personal, User.id_personal == Personal.id_personal
-    ).all()
-    
-    # Formateamos la respuesta para que el frontend la lea fácil
-    return [
-        {
-            "id": u.id,
-            "id_personal": p.id_personal,
-            "username": u.username,
-            "rol": u.rol,
-            "estado": u.estado,
-            "nombre": p.nombre,
-            "apellidos": p.apellidos,
-            "ci": p.ci,
-            "cargo": p.fecha_nacimiento_cargo  # Mapeado a tu columna de cargo
-        } for u, p in staff_query
-    ]
+        return {
+            "status": "success",
+            "message": "Acceso Autorizado",
+            "access_token": token_jwt,
+            "token": token_jwt,
+            "token_type": "bearer",
+            "user": {
+                "id": user_db.id,
+                "username": user_db.username,
+                "rol": user_db.rol,
+                "id_personal": user_db.id_personal,
+                "nombre": nombre_oficial
+            }
+        }
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        print(f"Error CRÍTICO en Login: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error interno del servidor")
 
-# 6. ACTUALIZAR PERSONAL
-@router.put("/staff/{user_id}")
-async def update_staff(user_id: int, staff_in: StaffCreate, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-    
-    persona = db.query(Personal).filter(Personal.id_personal == user.id_personal).first()
-    
-    # Actualizar datos físicos
-    persona.nombre = staff_in.nombre
-    persona.apellidos = staff_in.apellidos
-    persona.ci = staff_in.ci
-    persona.fecha_nacimiento_cargo = staff_in.cargo
-    
-    # Actualizar cuenta
-    user.username = staff_in.username
-    user.rol = staff_in.rol
-    if staff_in.password: # Solo actualizar si se envía una nueva
-        user.password = get_password_hash(staff_in.password)
-    
-    db.commit()
-    return {"message": "Datos actualizados correctamente"}
+# ==============================================================================
+# 1. REGISTRO DE PERSONAL (OFICIALES, TÉCNICOS Y ADMINS)
+# ==============================================================================
+@router.post("/register-staff")
+async def register_staff(data: dict, db: Session = Depends(get_db)):
+    try:
+        ci_input = data.get("ci")
+        if not ci_input:
+            return {"status": "error", "message": "El CI es obligatorio."}
 
-# 7. ELIMINAR PERSONAL (Baja lógica o física)
-@router.delete("/staff/{user_id}")
-async def delete_staff(user_id: int, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.id == user_id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Usuario no encontrado")
-    
-    # Opción A: Borrado físico (Cuidado con las relaciones en cascada)
-    id_p = user.id_personal
-    db.delete(user)
-    db.query(Personal).filter(Personal.id_personal == id_p).delete()
-    
-    db.commit()
-    return {"message": "Funcionario eliminado del sistema"}
+        nombre_completo = data.get("nombre_completo") or data.get("nombre", "Oficial")
+        apellidos_input = data.get("apellidos", "")
+        
+        # Lógica para separar nombres y apellidos si vienen juntos
+        if not apellidos_input and " " in nombre_completo:
+            partes = nombre_completo.split(" ", 1)
+            nombre_input = partes[0]
+            apellidos_input = partes[1] if len(partes) > 1 else ""
+        else:
+            nombre_input = nombre_completo
 
+        cargo_input = data.get("cargo") or "Oficial"
+        usuario_input = data.get("usuario") or ci_input
+        password_plano = data.get("password", "123456")
+        rol_sistema = data.get("rol", "policia") # admin, tecnico, policia
+        
+        if db.query(Personal).filter(Personal.ci == ci_input).first():
+            return {"status": "error", "message": f"El CI {ci_input} ya está registrado."}
 
-def RoleChecker(allowed_roles: list): # <-- Revisa que el nombre sea exacto
-    def role_checker(current_user=Depends(get_current_user)):
-        if current_user.role not in allowed_roles:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="DENEGADO: No tiene los permisos necesarios."
-            )
-        return current_user
-    return role_checker
+        # Crear registro físico
+        nuevo_personal = Personal(
+            ci=ci_input,
+            nombre=nombre_input,
+            apellidos=apellidos_input,
+            sexo=data.get("sexo", "M"),
+            cargo_rango=cargo_input
+        )
+        db.add(nuevo_personal)
+        db.flush() 
+
+        # Crear cuenta de acceso
+        nuevo_user = User(
+            id_personal=nuevo_personal.id_personal,
+            username=usuario_input,
+            password=get_password_hash(password_plano),
+            rol=rol_sistema,
+            estado=True
+        )
+        db.add(nuevo_user)
+        db.commit() 
+        db.refresh(nuevo_personal)
+
+        return {
+            "status": "success", 
+            "message": "Funcionario registrado exitosamente.",
+            "id_personal": nuevo_personal.id_personal
+        }
+    except Exception as e:
+        db.rollback()
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail="Error al registrar personal")
+
+# ==============================================================================
+# 2. LISTAR PERSONAL COMPLETO
+# ==============================================================================
+@router.get("/staff")
+async def get_staff_list(db: Session = Depends(get_db)):
+    try:
+        resultados = db.query(Personal, User).outerjoin(User, Personal.id_personal == User.id_personal).order_by(Personal.id_personal.desc()).all()
+        
+        lista = []
+        for personal, user in resultados:
+            lista.append({
+                "id": personal.id_personal,
+                "nombre": f"{personal.nombre} {personal.apellidos}".strip(),
+                "ci": personal.ci,
+                "cargo": personal.cargo_rango or "Oficial",
+                "usuario": user.username if user else "Sin Cuenta",
+                "estado": "Activo" if user and user.estado else "Inactivo",
+                "rol": user.rol if user else "N/A"
+            })
+        return lista
+    except Exception as e:
+        raise HTTPException(status_code=500, detail="Error al cargar personal")
+
+# ==============================================================================
+# 3. CAMBIAR ESTADO (Inhabilitar / Habilitar Acceso)
+# ==============================================================================
+@router.patch("/staff/{id_personal}/status")
+async def toggle_staff_status(id_personal: int, update_data: StatusUpdate, db: Session = Depends(get_db)):
+    try:
+        user_db = db.query(User).filter(User.id_personal == id_personal).first()
+        if not user_db:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+            
+        user_db.estado = update_data.estado
+        db.commit()
+        
+        return {
+            "status": "success", 
+            "message": f"Estado actualizado a {'Activo' if update_data.estado else 'Inactivo'}"
+        }
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Error al actualizar estado")

@@ -1,64 +1,75 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-import time
+import sys
 
-# Importamos la configuración y la conexión
 from app.core.config import settings
 from app.db.session import engine
-# Es vital importar Base desde .db.base para que reconozca los modelos User y FacialData
-from app.db.base import Base 
+from app.models.models import Base 
+from app.seed_db import seed_data
+from app.api.v1.endpoints import auth, access, pabellones, reclusos, visitantes
 
-# Importamos los controladores de las rutas
-from app.api.v1.endpoints import auth, access, pabellones, reclusos, visitantes 
+def init_db():
+    print("\n" + "="*60)
+    print("INICIANDO CONEXION: PostgreSQL + Sistema Bioprison")
+    print("="*60)
+    try:
+        Base.metadata.create_all(bind=engine)
+        print("STATUS: Tablas sincronizadas exitosamente.")
+        tablas = list(Base.metadata.tables.keys())
+        print(f"MODELOS DETECTADOS: {', '.join(tablas)}")
+    except Exception as e:
+        print("ERROR CRITICO: No se pudo conectar a la base de datos.")
+        error_msg = str(e).encode('ascii', 'ignore').decode('ascii')
+        print(f"DETALLE: {error_msg}")
+        print("="*60 + "\n")
 
-# 1. Sincronización con PostgreSQL
-# Intentamos crear las tablas. Si Postgres no está listo, lanzará un error descriptivo.
-try:
-    print("⏳ Conectando con la base de datos PostgreSQL...")
-    Base.metadata.create_all(bind=engine)
-    print("✅ Tablas sincronizadas exitosamente en PostgreSQL.")
-    print("📋 Tablas detectadas:", list(Base.metadata.tables.keys()))
-except Exception as e:
-    print("❌ ERROR: No se pudo conectar a PostgreSQL.")
-    print(f"🔍 Detalle: {e}")
-    print("👉 Asegúrate de que Postgres esté corriendo y las credenciales en .env sean correctas.")
+init_db()
 
-# 2. Inicialización de la APP
 app = FastAPI(
-    title=settings.PROJECT_NAME,
+    title=f"{settings.PROJECT_NAME}",
     version="1.0.0",
-    description="Sistema de Control Penitenciario con Reconocimiento Facial - Policía Boliviana"
+    description="Backend de Control Biométrico - Policía Boliviana"
 )
 
-# 3. Configuración de Seguridad CORS
-# Permite que el frontend (Vue.js) consuma los servicios del backend
+# === CORRECCIÓN CRÍTICA DE CORS ===
+origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000"
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],   # En producción, usar una lista de dominios permitidos
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# 4. Registro de Rutas (Routers)
-# Rutas para Login, Registro de Personal y Gestión de Usuarios
-app.include_router(auth.router, prefix="/auth", tags=["Autenticación"])
-
-# Rutas para el Motor Biométrico (Escaneo y Verificación Facial)
-app.include_router(access.router, prefix="/access", tags=["Biometría"])
-# 👇 AGREGA ESTA LÍNEA QUE FALTA PARA QUE VUE PUEDA VER LOS PABELLONES
+app.include_router(auth.router, prefix="/auth", tags=["Seguridad"])
 app.include_router(pabellones.router, prefix="/pabellones", tags=["Infraestructura"])
-# 2. AHORA SÍ FUNCIONARÁ ESTA LÍNEA
 app.include_router(reclusos.router, prefix="/reclusos", tags=["Reclusos"])
-
 app.include_router(visitantes.router, prefix="/visitantes", tags=["Visitantes"])
-# 5. Punto de verificación de estado (Health Check)
-@app.get("/", tags=["General"])
-def read_root():
-    return {
-        "status": "online",
-        "message": f"Sistema BIO-CONTROL {settings.PROJECT_NAME} operativo",
-        "docs": "/docs",
-        "institution": "Policía Boliviana",
-        "db_engine": "PostgreSQL"
-    }
+app.include_router(access.router, prefix="/access", tags=["Biometria"])
+
+@app.on_event("startup")
+async def startup_event():
+    print("\n" + "*"*60)
+    print("SISTEMA BIO-CONTROL OPERATIVO")
+    print("INSTITUCION: Policia Boliviana")
+    print("DESARROLLADOR: Wilson Fabio Flores Taboada")
+    print("*"*60)
+    
+    try:
+        print(">> Ejecutando proceso de Seeding...")
+        seed_data()
+        print(">> STATUS: Seeding completado o verificado con éxito.")
+    except Exception as e:
+        # AHORA SÍ VEREMOS EL ERROR EN LA CONSOLA
+        print(f">> ADVERTENCIA EN EL SEEDING: {str(e)}")
+        
+    print("Listo para recibir peticiones en puerto 8000\n")
+
+@app.get("/", tags=["Estado"])
+def health_check():
+    return {"status": "online", "system": "Bioprison"}
